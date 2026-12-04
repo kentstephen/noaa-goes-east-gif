@@ -13,6 +13,11 @@ Inspired by the old [fused.io](https://fused.io) website homepage.
   and rows it needs (about 4 MB per band for full CONUS, less for a smaller box).
 - **City lights:** NASA's VIIRS Black Marble 2016, requested from
   [GIBS](https://nasa-gibs.github.io/gibs-api-docs/) at run time for the exact box.
+  It is the base: offshore lights, faint glow and land shading. Land detail from
+  [SUPR-NTL](https://source.coop/mindearth/supr-ntl) (MindEarth, 2025, CC BY 4.0) goes
+  on top, the brighter of the two at each pixel, with the lights tinted warm. SUPR-NTL
+  is read at the level that fits the output, and each output pixel takes the brightest
+  source pixel inside it, so small towns stay points.
 - **Night layer:** 10.3 µm infrared clouds over the city lights, with a local-contrast
   boost for cloud texture, plus low cloud and fog from the 10.3 minus 3.9 µm
   difference, tinted pale blue.
@@ -221,6 +226,9 @@ image (Black Marble 2016) fetched from NASA's GIBS map server on every render. T
 daily job keeps the last good fetch for each loop in the Actions cache, and when the
 server fails, the render uses that copy and puts a warning on the run. Before a loop has a kept
 copy, the fetch is tried up to 10 times, 5 seconds apart.
+
+The SUPR-NTL detail is optional in the same way. When Source Cooperative can't be
+read, the render uses the NASA image alone, sharpened, and puts a warning on the run.
 
 ## Notes
 

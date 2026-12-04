@@ -2,7 +2,8 @@
 
 Reads the ABI CONUS multiband files (ABI-L2-MCMIPC) from NOAA's public bucket
 through VirtualiZarr, so only the byte ranges of the needed bands and rows are
-fetched. City lights come from NASA GIBS (VIIRS Black Marble) at run time.
+fetched. City lights come from NASA GIBS (VIIRS Black Marble) at run time, with
+land detail from SUPR-NTL on Source Cooperative added on top.
 
 Windows (all follow the sun, which takes care of the season and of daylight
 saving time):
@@ -42,18 +43,22 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import obstore
 import xarray as xr
+import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import HTTPStore, S3Store
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Proj
 from scipy.ndimage import gaussian_filter, map_coordinates
 from virtualizarr.parsers import HDFParser
+from zarr.storage import ObjectStore
 
 BUCKET = "noaa-goes19"
 ORIGIN = f"https://{BUCKET}.s3.amazonaws.com"
 PRODUCT = "ABI-L2-MCMIPC"     # all 16 bands at 2 km
 HIRES_PRODUCT = "ABI-L2-CMIPC"  # one band per file; C02 (red) is 0.5 km
 SAT_ALT_KM = 35786.0
+# Super-resolved VIIRS night lights, 2025, about 137 m, with coarser levels (MindEarth, CC BY 4.0).
+SUPR_NTL = "https://data.source.coop/mindearth/supr-ntl/supr-ntl-world.zarr"
 
 # Default box, lon/lat: Santa Fe to eastern Maine, the Florida Keys to Lake Superior.
 DEFAULT_BBOX = "-106.1143,24.2797,-67.6187,46.5638"
@@ -85,8 +90,65 @@ class Grid:
         return np.degrees(xx / R_EARTH), np.degrees(np.arctan(np.sinh(yy / R_EARTH)))
 
     def city_lights(self) -> np.ndarray:
+        """The night lights for the box, as float RGB in 0..1.
+
+        NASA's Black Marble image is the base: it has the offshore lights, the faint
+        glow and the land shading. SUPR-NTL adds land detail on top, the brighter of
+        the two at each pixel. When SUPR-NTL can't be read, the NASA image is
+        sharpened and used alone.
+        """
+        base = self.nasa_lights()
+        try:
+            detail = self.land_detail()
+        except Exception as e:
+            _annotate("warning", "City lights without the SUPR-NTL detail",
+                      [describe_error(e), "Used the NASA image alone, sharpened."])
+            return warm_lights(np.clip(unsharp(base, sigma=(1.2, 1.2, 0), amount=0.9), 0, 1))
+        return np.maximum(warm_lights(base), light_color(detail))
+
+    def land_detail(self) -> np.ndarray:
+        """SUPR-NTL radiance (nW/cm2/sr, 0 to 200) on the output grid.
+
+        Each output pixel takes the brightest source pixel inside it, not the average,
+        so a small town stays a point instead of fading into its dark surroundings.
+        """
+        root = zarr.open_group(
+            ObjectStore(HTTPStore.from_url(SUPR_NTL, client_options={"timeout": "60s"}),
+                        read_only=True), mode="r")
+        lon0, lon1 = np.degrees(self.xmin / R_EARTH), np.degrees(self.xmax / R_EARTH)
+        lat0, lat1 = (np.degrees(np.arctan(np.sinh(y / R_EARTH))) for y in (self.ymin, self.ymax))
+        # The coarsest level that still puts more than one source pixel in every
+        # output pixel. Mercator pixels are shortest, in degrees, at the highest latitude.
+        need = 0.6 * (lon1 - lon0) / self.width * np.cos(np.radians(max(abs(lat0), abs(lat1))))
+        levels = root.attrs["multiscales"]["layout"]
+        level = next((v for v in reversed(levels) if v["spatial:transform"][0] <= need), levels[0])
+        dx, _, x0, _, dy, y0 = level["spatial:transform"]
+        rows_all, cols_all = level["spatial:shape"]
+        c0, c1 = max(int((lon0 - x0) / dx), 0), min(int(np.ceil((lon1 - x0) / dx)), cols_all)
+        r0, r1 = max(int((lat1 - y0) / dy), 0), min(int(np.ceil((lat0 - y0) / dy)), rows_all)
+        src = np.nan_to_num(root[level["asset"]]["me-DNB"][0, r0:r1, c0:c1])
+
+        # Output column and row of each source column and row.
+        lons = x0 + (c0 + np.arange(src.shape[1]) + 0.5) * dx
+        lats = y0 + (r0 + np.arange(src.shape[0]) + 0.5) * dy
+        fx = (R_EARTH * np.radians(lons) - self.xmin) / (self.xmax - self.xmin) * self.width
+        fy = ((self.ymax - R_EARTH * np.log(np.tan(np.pi / 4 + np.radians(lats) / 2)))
+              / (self.ymax - self.ymin) * self.height)
+        col, row = np.floor(fx).astype(int), np.floor(fy).astype(int)
+        ok_c, ok_r = (col >= 0) & (col < self.width), (row >= 0) & (row < self.height)
+        by_row = np.zeros((self.height, int(ok_c.sum())), "float32")
+        np.maximum.at(by_row, row[ok_r], src[ok_r][:, ok_c])
+        out = np.zeros((self.width, self.height), "float32")
+        np.maximum.at(out, col[ok_c], by_row.T)
+        # A tight box can have output pixels smaller than the finest source pixels.
+        # Those get the source pixel they sit in.
+        near_c = np.clip(np.searchsorted(fx, np.arange(self.width) + 0.5), 0, src.shape[1] - 1)
+        near_r = np.clip(np.searchsorted(fy, np.arange(self.height) + 0.5), 0, src.shape[0] - 1)
+        return np.maximum(out.T, src[np.ix_(near_r, near_c)])
+
+    def nasa_lights(self) -> np.ndarray:
         """VIIRS Black Marble 2016 for the box, as float RGB in 0..1."""
-        box = ",".join(f"{v:.0f}" for v in (self.xmin, self.ymin, self.xmax, self.ymax))
+        box =",".join(f"{v:.0f}" for v in (self.xmin, self.ymin, self.xmax, self.ymax))
         url = (
             "https://gibs.earthdata.nasa.gov/wms/epsg3857/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap"
             "&VERSION=1.3.0&LAYERS=VIIRS_Black_Marble&STYLES=&CRS=EPSG:3857"
@@ -651,9 +713,27 @@ def brightness_outliers(means: list[float], tol: float = 0.25) -> list[int]:
 
 # ---------------------------------------------------------------- compositing
 
-def unsharp(a: np.ndarray, sigma: float, amount: float) -> np.ndarray:
+def unsharp(a: np.ndarray, sigma: float | tuple, amount: float) -> np.ndarray:
     """Local contrast: push each pixel away from its blurred neighborhood."""
     return a + amount * (a - gaussian_filter(a, sigma))
+
+
+def light_color(radiance: np.ndarray) -> np.ndarray:
+    """SUPR-NTL radiance to warm RGB: deep amber where dim, pale gold where bright.
+
+    Log scaled, then steepened so dim light falls toward black and a lit pixel
+    stands out from its neighbors. The floor drops the values the dataset itself
+    marks as unreliable.
+    """
+    floor, top = np.log1p(1.5), np.log1p(200)
+    t = np.clip((np.log1p(radiance) - floor) / (top - floor), 0, 1) ** 1.5
+    return np.stack([t ** 0.75, 0.86 * t ** 1.2, 0.58 * t ** 2.1], axis=-1)
+
+
+def warm_lights(rgb: np.ndarray) -> np.ndarray:
+    """Tint the lit parts of the NASA image warmer and leave its dark land and sea alone."""
+    lit = np.clip((rgb.max(axis=-1) - 0.25) / 0.45, 0, 1)[..., None]
+    return rgb * (1 + lit * (np.array([1.0, 0.90, 0.66], "float32") - 1))
 
 
 def cira_stretch(pct: np.ndarray) -> np.ndarray:
