@@ -15,7 +15,8 @@ Inspired by the old [fused.io](https://fused.io) website homepage.
   [GIBS](https://nasa-gibs.github.io/gibs-api-docs/) at run time for the exact box.
   It is the base: offshore lights, faint glow and land shading. Land detail from
   [SUPR-NTL](https://source.coop/mindearth/supr-ntl) (MindEarth, 2025, CC BY 4.0) goes
-  on top, the brighter of the two at each pixel, with the lights tinted warm. SUPR-NTL
+  on top, the brighter of the two at each pixel, with the lights tinted warm (a
+  styling choice for legibility against the clouds, not the color of the lamps). SUPR-NTL
   is read at the level that fits the output, and each output pixel takes the brightest
   source pixel inside it, so small towns stay points.
 - **Night layer:** 10.3 µm infrared clouds over the city lights, with a local-contrast

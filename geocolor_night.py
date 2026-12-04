@@ -727,13 +727,25 @@ def light_color(radiance: np.ndarray) -> np.ndarray:
     """
     floor, top = np.log1p(1.5), np.log1p(200)
     t = np.clip((np.log1p(radiance) - floor) / (top - floor), 0, 1) ** 1.5
-    return np.stack([t ** 0.75, 0.86 * t ** 1.2, 0.58 * t ** 2.1], axis=-1)
+    return soften(np.stack([t ** 0.75, 0.86 * t ** 1.2, 0.58 * t ** 2.1], axis=-1), LIGHT_SOFTEN)
 
 
 def warm_lights(rgb: np.ndarray) -> np.ndarray:
     """Tint the lit parts of the NASA image warmer and leave its dark land and sea alone."""
     lit = np.clip((rgb.max(axis=-1) - 0.25) / 0.45, 0, 1)[..., None]
-    return rgb * (1 + lit * (np.array([1.0, 0.90, 0.66], "float32") - 1))
+    return soften(rgb * (1 + lit * (np.array([1.0, 0.90, 0.66], "float32") - 1)), LIGHT_SOFTEN * lit)
+
+
+# How far the lights are pulled from full amber toward gray, 0 to 1. The hue stays
+# warm, which keeps the lights apart from white cloud and blue fog; less saturation
+# keeps the many small towns from reading as orange speckle.
+LIGHT_SOFTEN = 0.25
+
+
+def soften(rgb: np.ndarray, amount: float | np.ndarray) -> np.ndarray:
+    """Less saturated by `amount` (0 to 1), at the same brightness."""
+    gray = (rgb @ np.array([0.2126, 0.7152, 0.0722], "float32"))[..., None]
+    return gray + (1 - amount) * (rgb - gray)
 
 
 def cira_stretch(pct: np.ndarray) -> np.ndarray:
