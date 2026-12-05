@@ -719,7 +719,7 @@ def unsharp(a: np.ndarray, sigma: float | tuple, amount: float) -> np.ndarray:
 
 
 def light_color(radiance: np.ndarray) -> np.ndarray:
-    """SUPR-NTL radiance to warm RGB: deep amber where dim, pale gold where bright.
+    """SUPR-NTL radiance to warm RGB: gold where dim, pale gold where bright.
 
     Log scaled, then steepened so dim light falls toward black and a lit pixel
     stands out from its neighbors. The floor drops the values the dataset itself
@@ -727,19 +727,20 @@ def light_color(radiance: np.ndarray) -> np.ndarray:
     """
     floor, top = np.log1p(1.5), np.log1p(200)
     t = np.clip((np.log1p(radiance) - floor) / (top - floor), 0, 1) ** 1.5
-    return soften(np.stack([t ** 0.75, 0.86 * t ** 1.2, 0.58 * t ** 2.1], axis=-1), LIGHT_SOFTEN)
+    return soften(np.stack([t ** 0.75, 0.93 * t ** 0.95, 0.58 * t ** 2.1], axis=-1), LIGHT_SOFTEN)
 
 
 def warm_lights(rgb: np.ndarray) -> np.ndarray:
     """Tint the lit parts of the NASA image warmer and leave its dark land and sea alone."""
     lit = np.clip((rgb.max(axis=-1) - 0.25) / 0.45, 0, 1)[..., None]
-    return soften(rgb * (1 + lit * (np.array([1.0, 0.90, 0.66], "float32") - 1)), LIGHT_SOFTEN * lit)
+    return soften(rgb * (1 + lit * (np.array([1.0, 0.96, 0.66], "float32") - 1)), LIGHT_SOFTEN * lit)
 
 
-# How far the lights are pulled from full amber toward gray, 0 to 1. The hue stays
-# warm, which keeps the lights apart from white cloud and blue fog; less saturation
-# keeps the many small towns from reading as orange speckle.
-LIGHT_SOFTEN = 0.25
+# How far the lights are pulled from full gold toward gray, 0 to 1. The hue is gold,
+# not orange: green sits close to red in both tints. It stays warm, which keeps the
+# lights apart from white cloud and blue fog; less saturation keeps the many small
+# towns from reading as colored speckle.
+LIGHT_SOFTEN = 0.45
 
 
 def soften(rgb: np.ndarray, amount: float | np.ndarray) -> np.ndarray:
